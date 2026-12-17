@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A failed initial controller fetch is now retried** (part of #43). Previously one failure at start-up — typically HTTP 429 from the cloud API right after a Homebridge restart — left the plugin idle until the next restart. It now retries after 60 s, doubling up to 30 min, and stops on shutdown.
+
 ## 2.1.0
 
 ### Fixed

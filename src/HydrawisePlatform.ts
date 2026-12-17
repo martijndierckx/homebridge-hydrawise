@@ -10,7 +10,9 @@ import {
   ACCESSORY_CONTEXT_SCHEMA_VERSION,
   PLUGIN_NAME,
   PLATFORM_NAME,
-  MAX_MISSED_POLLS
+  MAX_MISSED_POLLS,
+  INITIAL_FETCH_RETRY_MIN_MS,
+  INITIAL_FETCH_RETRY_MAX_MS
 } from './settings';
 import { Hydrawise, HydrawiseConnectionType, HydrawiseZone, HydrawiseController } from 'hydrawise-api';
 import { HydrawiseSprinkler } from './HydrawiseSprinkler';
@@ -32,6 +34,8 @@ export class HydrawisePlatform implements DynamicPlatformPlugin {
   private sprinklers: HydrawiseSprinkler[] = [];
   private intervals: NodeJS.Timeout[] = [];
   private startTimeouts: NodeJS.Timeout[] = [];
+  private launchRetryDelay = INITIAL_FETCH_RETRY_MIN_MS;
+  private shuttingDown = false;
 
   // Stale-cache sweep state (Phase K)
   private expectedControllerKeys = new Set<string>();
@@ -107,7 +111,25 @@ export class HydrawisePlatform implements DynamicPlatformPlugin {
       });
     } catch (err) {
       this.log.error(`Initial controller fetch failed: ${(err as Error).message}`);
+      this.scheduleLaunchRetry();
     }
+  }
+
+  /**
+   * Retry the initial controller fetch with a doubling back-off. Without this, a single
+   * failure at start-up (e.g. HTTP 429 from the cloud API right after a Homebridge restart,
+   * or the network not being up yet) left the plugin idle until the next restart.
+   */
+  private scheduleLaunchRetry(): void {
+    if (this.shuttingDown) return;
+    const delay = this.launchRetryDelay;
+    this.launchRetryDelay = Math.min(delay * 2, INITIAL_FETCH_RETRY_MAX_MS);
+    this.log.warn(`Retrying the controller fetch in ${Math.round(delay / 1000)} s`);
+    const t = setTimeout(() => {
+      this.startTimeouts = this.startTimeouts.filter((x) => x !== t);
+      void this.onLaunch();
+    }, delay);
+    this.startTimeouts.push(t);
   }
 
   private startPollingFor(controller: HydrawiseController): void {
@@ -119,6 +141,7 @@ export class HydrawisePlatform implements DynamicPlatformPlugin {
   }
 
   private onShutdown(): void {
+    this.shuttingDown = true;
     for (const t of this.startTimeouts) clearTimeout(t);
     for (const h of this.intervals) clearInterval(h);
     this.startTimeouts = [];
